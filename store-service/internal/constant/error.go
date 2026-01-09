@@ -1,6 +1,8 @@
 package constant
 
 const (
-	ErrCodeNotFound = "NOT_FOUND"
-	ErrCodeInternal = "INTERNAL_ERROR"
+	ErrCodeNotFound     = "NOT_FOUND"
+	ErrCodeUnauthorized = "UNAUTHORIZED"
+	ErrCodeForbidden    = "FORBIDDEN"
+	ErrCodeInternal     = "INTERNAL_ERROR"
 )
