@@ -18,6 +18,7 @@ type ProductService interface {
 	GetProductByID(ctx context.Context, id uuid.UUID) (*model.Product, error)
 	UpdateProduct(ctx context.Context, userID uuid.UUID, id uuid.UUID, changes dto.ProductChanges) (*model.Product, error)
 	DeleteProduct(ctx context.Context, userID uuid.UUID, id uuid.UUID) error
+	UpdateImage(ctx context.Context, userID uuid.UUID, id uuid.UUID, imageURL string) (*model.Product, string, error)
 }
 
 type productService struct {
@@ -158,4 +159,39 @@ func (s *productService) DeleteProduct(ctx context.Context, userID uuid.UUID, id
 		return &Error{Code: constant.ErrCodeInternal, Message: constant.MsgProductDeleteFailed}
 	}
 	return nil
+}
+
+func (s *productService) UpdateImage(ctx context.Context, userID uuid.UUID, id uuid.UUID, imageURL string) (*model.Product, string, error) {
+	store, err := s.storeRepo.FindByUserID(ctx, userID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, "", &Error{Code: constant.ErrCodeNotFound, Message: constant.MsgStoreNotFoundForUser}
+	}
+	if err != nil {
+		logger.Error(ctx, constant.LogStoreLoadFailed, err)
+		return nil, "", &Error{Code: constant.ErrCodeInternal, Message: constant.MsgInternalServerError}
+	}
+
+	product, err := s.productRepo.FindByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, "", &Error{Code: constant.ErrCodeNotFound, Message: constant.MsgProductNotFound}
+	}
+	if err != nil {
+		logger.Error(ctx, constant.LogProductLoadFailed, err)
+		return nil, "", &Error{Code: constant.ErrCodeInternal, Message: constant.MsgInternalServerError}
+	}
+	if product.StoreID != store.ID {
+		return nil, "", &Error{Code: constant.ErrCodeForbidden, Message: constant.MsgNotProductOwner}
+	}
+
+	oldImageURL := product.ImageURL
+	product.ImageURL = imageURL
+	if err := s.productRepo.UpdateImage(ctx, product); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, "", &Error{Code: constant.ErrCodeNotFound, Message: constant.MsgProductNotFound}
+		}
+		logger.Error(ctx, constant.LogProductImageUpdateFailed, err)
+		return nil, "", &Error{Code: constant.ErrCodeInternal, Message: constant.MsgProductImageUpdateFailed}
+	}
+
+	return product, oldImageURL, nil
 }

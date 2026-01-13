@@ -229,9 +229,12 @@ func TestProductService_RejectsAnotherStoresProduct(t *testing.T) {
 		svc       = NewProductService(prodRepo, storeRepo)
 	)
 
-	storeRepo.EXPECT().FindByUserID(gomock.Any(), userID).Return(&model.Store{ID: uuid.New(), UserID: userID}, nil)
-	prodRepo.EXPECT().FindByID(gomock.Any(), productID).Return(&model.Product{ID: productID, StoreID: uuid.New()}, nil)
+	storeRepo.EXPECT().FindByUserID(gomock.Any(), userID).Return(&model.Store{ID: uuid.New(), UserID: userID}, nil).Times(2)
+	prodRepo.EXPECT().FindByID(gomock.Any(), productID).Return(&model.Product{ID: productID, StoreID: uuid.New()}, nil).Times(2)
 
 	_, err := svc.UpdateProduct(context.Background(), userID, productID, dto.ProductChanges{Name: "Renamed"})
 	assert.ErrorContains(t, err, constant.MsgNotProductOwner, "update")
+
+	_, _, err = svc.UpdateImage(context.Background(), userID, productID, "products/new.png")
+	assert.ErrorContains(t, err, constant.MsgNotProductOwner, "image")
 }

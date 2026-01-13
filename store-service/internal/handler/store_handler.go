@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/1tsndre/mini-go-project/pkg/logger"
 	"github.com/1tsndre/mini-go-project/pkg/response"
+	"github.com/1tsndre/mini-go-project/pkg/upload"
 	"github.com/1tsndre/mini-go-project/store-service/internal/constant"
 	"github.com/1tsndre/mini-go-project/store-service/internal/dto"
 	"github.com/1tsndre/mini-go-project/store-service/internal/middleware"
@@ -13,11 +16,12 @@ import (
 )
 
 type StoreHandler struct {
-	service service.StoreService
+	service  service.StoreService
+	uploader *upload.Uploader
 }
 
-func NewStoreHandler(service service.StoreService) *StoreHandler {
-	return &StoreHandler{service: service}
+func NewStoreHandler(service service.StoreService, uploader *upload.Uploader) *StoreHandler {
+	return &StoreHandler{service: service, uploader: uploader}
 }
 
 func (h *StoreHandler) CreateStore(w http.ResponseWriter, r *http.Request) {
@@ -129,5 +133,52 @@ func (h *StoreHandler) UpdateStore(w http.ResponseWriter, r *http.Request) {
 		serviceFailure(w, r, err)
 		return
 	}
+	response.Success(w, http.StatusOK, store, middleware.BuildMeta(r))
+}
+
+func (h *StoreHandler) UploadLogo(w http.ResponseWriter, r *http.Request) {
+	var maxErr *http.MaxBytesError
+
+	userID, err := uuid.Parse(middleware.GetUserID(r.Context()))
+	if err != nil {
+		response.Failure(w, http.StatusUnauthorized, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeUnauthorized, Message: constant.MsgInvalidUser})
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: fmt.Sprintf(constant.MsgInvalidID, "store")})
+		return
+	}
+
+	file, header, err := r.FormFile("logo")
+	if err != nil {
+		if errors.As(err, &maxErr) {
+			response.Failure(w, http.StatusRequestEntityTooLarge, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: constant.MsgRequestBodyTooLarge})
+		} else {
+			response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: fmt.Sprintf(constant.MsgFileRequired, "logo")})
+		}
+		return
+	}
+	defer file.Close()
+
+	newLogoURL, err := h.uploader.Upload(file, header, constant.UploadDirStores)
+	if errors.Is(err, upload.ErrInvalidFile) {
+		response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: err.Error()})
+		return
+	}
+	if err != nil {
+		logger.Error(r.Context(), constant.LogUploadSaveFailed, err)
+		response.Failure(w, http.StatusInternalServerError, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeInternal, Message: constant.MsgInternalServerError})
+		return
+	}
+
+	store, oldLogoURL, err := h.service.UpdateLogo(r.Context(), userID, id, newLogoURL)
+	if err != nil {
+		h.uploader.Delete(newLogoURL)
+		serviceFailure(w, r, err)
+		return
+	}
+	h.uploader.Delete(oldLogoURL)
 	response.Success(w, http.StatusOK, store, middleware.BuildMeta(r))
 }

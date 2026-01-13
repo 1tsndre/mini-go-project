@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/1tsndre/mini-go-project/pkg/logger"
 	"github.com/1tsndre/mini-go-project/pkg/response"
+	"github.com/1tsndre/mini-go-project/pkg/upload"
 	"github.com/1tsndre/mini-go-project/store-service/internal/constant"
 	"github.com/1tsndre/mini-go-project/store-service/internal/dto"
 	"github.com/1tsndre/mini-go-project/store-service/internal/middleware"
@@ -20,11 +23,12 @@ import (
 )
 
 type ProductHandler struct {
-	service service.ProductService
+	service  service.ProductService
+	uploader *upload.Uploader
 }
 
-func NewProductHandler(service service.ProductService) *ProductHandler {
-	return &ProductHandler{service: service}
+func NewProductHandler(service service.ProductService, uploader *upload.Uploader) *ProductHandler {
+	return &ProductHandler{service: service, uploader: uploader}
 }
 
 func (h *ProductHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
@@ -296,4 +300,51 @@ func (h *ProductHandler) DeleteProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Success(w, http.StatusOK, map[string]string{"message": constant.MsgProductDeleted}, middleware.BuildMeta(r))
+}
+
+func (h *ProductHandler) UploadImage(w http.ResponseWriter, r *http.Request) {
+	var maxErr *http.MaxBytesError
+
+	userID, err := uuid.Parse(middleware.GetUserID(r.Context()))
+	if err != nil {
+		response.Failure(w, http.StatusUnauthorized, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeUnauthorized, Message: constant.MsgInvalidUser})
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: fmt.Sprintf(constant.MsgInvalidID, "product")})
+		return
+	}
+
+	file, header, err := r.FormFile("image")
+	if err != nil {
+		if errors.As(err, &maxErr) {
+			response.Failure(w, http.StatusRequestEntityTooLarge, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: constant.MsgRequestBodyTooLarge})
+		} else {
+			response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: fmt.Sprintf(constant.MsgFileRequired, "image")})
+		}
+		return
+	}
+	defer file.Close()
+
+	newImageURL, err := h.uploader.Upload(file, header, constant.UploadDirProducts)
+	if errors.Is(err, upload.ErrInvalidFile) {
+		response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: err.Error()})
+		return
+	}
+	if err != nil {
+		logger.Error(r.Context(), constant.LogUploadSaveFailed, err)
+		response.Failure(w, http.StatusInternalServerError, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeInternal, Message: constant.MsgInternalServerError})
+		return
+	}
+
+	product, oldImageURL, err := h.service.UpdateImage(r.Context(), userID, id, newImageURL)
+	if err != nil {
+		h.uploader.Delete(newImageURL)
+		serviceFailure(w, r, err)
+		return
+	}
+	h.uploader.Delete(oldImageURL)
+	response.Success(w, http.StatusOK, product, middleware.BuildMeta(r))
 }
