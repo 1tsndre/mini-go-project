@@ -17,6 +17,7 @@ const (
 	MsgInvalidChars     = "contains invalid characters"
 	MsgInvalidSortBy    = "must be price, name or created_at"
 	MsgInvalidSortOrder = "must be asc or desc"
+	MsgGreaterThanZero  = "must be greater than 0"
 	MsgMinCharacters    = "minimum %d characters"
 	MsgMaxCharacters    = "maximum %d characters"
 	MsgMaxBytes         = "maximum %d bytes"
@@ -64,4 +65,11 @@ const (
 	MsgProductUpdateFailed      = "failed to update product"
 	MsgProductImageUpdateFailed = "failed to update product image"
 	MsgProductDeleteFailed      = "failed to delete product"
+
+	MsgCartItemNotFound  = "item not found in cart"
+	MsgInsufficientStock = "insufficient stock"
+	MsgCartLockFailed    = "failed to acquire cart lock, please try again"
+	MsgCartFetchFailed   = "failed to fetch cart"
+	MsgCartLoadFailed    = "failed to load cart"
+	MsgCartSaveFailed    = "failed to save cart"
 )
