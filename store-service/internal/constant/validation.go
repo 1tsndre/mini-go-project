@@ -10,7 +10,8 @@ const (
 	MaxPasswordBytes  = 72  // bcrypt ignores every byte after the 72nd
 	MinPasswordLength = 6
 
-	MaxDescriptionLength = 5000
+	MaxDescriptionLength     = 5000
+	MaxShippingAddressLength = 500
 
 	PriceDecimals  = 2
 	MaxPriceLength = 32
