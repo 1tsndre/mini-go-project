@@ -25,6 +25,10 @@ type OrderRepository interface {
 	FindByID(ctx context.Context, id uuid.UUID) (*model.Order, error)
 	FindByUserID(ctx context.Context, userID uuid.UUID, page, perPage int) ([]model.Order, int64, error)
 	FindByStoreID(ctx context.Context, storeID uuid.UUID, page, perPage int) ([]model.Order, int64, error)
+	// The methods below report false if the order was not in the expected status.
+	UpdateStatusIfCurrent(ctx context.Context, id uuid.UUID, fromStatus, toStatus string) (bool, error)
+	// CancelAndRestock refunds a successful payment and gives any other payment unpaidStatus.
+	CancelAndRestock(ctx context.Context, id uuid.UUID, fromStatus, unpaidStatus string) (bool, error)
 }
 
 type orderRepository struct {
@@ -269,4 +273,79 @@ func (r *orderRepository) FindByStoreID(ctx context.Context, storeID uuid.UUID, 
 	}
 
 	return orders, total, nil
+}
+
+func (r *orderRepository) UpdateStatusIfCurrent(ctx context.Context, id uuid.UUID, fromStatus, toStatus string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3",
+		toStatus, id, fromStatus,
+	)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	rows, err := res.RowsAffected()
+	return rows > 0, translateDatabaseError(err)
+}
+
+func (r *orderRepository) CancelAndRestock(ctx context.Context, id uuid.UUID, fromStatus, unpaidStatus string) (bool, error) {
+	var items []model.OrderItem
+
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
+		"UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3",
+		constant.OrderStatusCancelled, id, fromStatus,
+	)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+	if rows == 0 {
+		return false, nil
+	}
+
+	// Same product_id order as checkout, so a cancel and a checkout cannot deadlock.
+	err = tx.SelectContext(ctx, &items,
+		"SELECT "+orderItemColumns+" FROM order_items WHERE order_id = $1 ORDER BY product_id", id)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	for _, item := range items {
+		_, err := tx.ExecContext(ctx,
+			"UPDATE products SET stock = stock + $1, updated_at = NOW() WHERE id = $2",
+			item.Quantity, item.ProductID,
+		)
+		if err != nil {
+			return false, translateDatabaseError(err)
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE payments
+		SET status = CASE status WHEN $1 THEN $2 ELSE $3 END, updated_at = NOW()
+		WHERE order_id = $4`,
+		constant.PaymentStatusSuccess, constant.PaymentStatusRefunded, unpaidStatus, id,
+	)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	for _, item := range items {
+		r.cache.Delete(ctx, fmt.Sprintf(constant.KeyProduct, item.ProductID))
+	}
+	return true, nil
 }
