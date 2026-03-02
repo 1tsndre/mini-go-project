@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/1tsndre/mini-go-project/store-service/internal/dto"
@@ -29,6 +30,16 @@ type OrderItem struct {
 	Quantity  int             `db:"quantity" json:"quantity"`
 	Price     decimal.Decimal `db:"price" json:"price"`
 	CreatedAt time.Time       `db:"created_at" json:"created_at"`
+}
+
+func (o *Order) CreatedMessage() []byte {
+	// Marshalling a map of strings cannot fail, so the error is ignored.
+	body, _ := json.Marshal(map[string]string{
+		"order_id":     o.ID.String(),
+		"user_id":      o.UserID.String(),
+		"total_amount": o.TotalAmount.String(),
+	})
+	return body
 }
 
 func (o *Order) ToResponse() dto.OrderResponse {

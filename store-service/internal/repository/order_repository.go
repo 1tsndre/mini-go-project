@@ -29,6 +29,7 @@ type OrderRepository interface {
 	UpdateStatusIfCurrent(ctx context.Context, id uuid.UUID, fromStatus, toStatus string) (bool, error)
 	// CancelAndRestock refunds a successful payment and gives any other payment unpaidStatus.
 	CancelAndRestock(ctx context.Context, id uuid.UUID, fromStatus, unpaidStatus string) (bool, error)
+	MarkPaymentSucceeded(ctx context.Context, orderID uuid.UUID) (bool, error)
 }
 
 type orderRepository struct {
@@ -346,6 +347,45 @@ func (r *orderRepository) CancelAndRestock(ctx context.Context, id uuid.UUID, fr
 
 	for _, item := range items {
 		r.cache.Delete(ctx, fmt.Sprintf(constant.KeyProduct, item.ProductID))
+	}
+	return true, nil
+}
+
+func (r *orderRepository) MarkPaymentSucceeded(ctx context.Context, orderID uuid.UUID) (bool, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
+		"UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3",
+		constant.OrderStatusPaid, orderID, constant.OrderStatusPending,
+	)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+	if rows == 0 {
+		return false, nil
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE payments
+		SET status = $1, paid_at = NOW(), updated_at = NOW()
+		WHERE order_id = $2 AND status = $3`,
+		constant.PaymentStatusSuccess, orderID, constant.PaymentStatusPending,
+	)
+	if err != nil {
+		return false, translateDatabaseError(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, translateDatabaseError(err)
 	}
 	return true, nil
 }
