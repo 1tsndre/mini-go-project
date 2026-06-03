@@ -21,10 +21,15 @@ type MessagePublisher interface {
 	MultiPublish(topic string, bodies [][]byte) error
 }
 
+type PaymentStatusClient interface {
+	GetPaymentStatus(ctx context.Context, orderID string) (*dto.PaymentStatusResponse, error)
+}
+
 type OrderService interface {
 	Checkout(ctx context.Context, userID uuid.UUID, shippingAddress string) ([]dto.OrderResponse, error)
 	GetOrders(ctx context.Context, userID uuid.UUID, page, perPage int) ([]dto.OrderResponse, int64, error)
 	GetOrderByID(ctx context.Context, userID uuid.UUID, id uuid.UUID) (*dto.OrderResponse, error)
+	GetOrderPayment(ctx context.Context, userID uuid.UUID, id uuid.UUID) (*dto.PaymentStatusResponse, error)
 	CancelOrder(ctx context.Context, userID uuid.UUID, id uuid.UUID) error
 	UpdateOrderStatus(ctx context.Context, sellerID uuid.UUID, id uuid.UUID, status string) error
 	GetSellerOrders(ctx context.Context, sellerID uuid.UUID, page, perPage int) ([]dto.OrderResponse, int64, error)
@@ -32,11 +37,12 @@ type OrderService interface {
 }
 
 type orderService struct {
-	orderRepo repository.OrderRepository
-	cartRepo  repository.CartRepository
-	storeRepo repository.StoreRepository
-	locker    *redsync.Redsync
-	publisher MessagePublisher
+	orderRepo     repository.OrderRepository
+	cartRepo      repository.CartRepository
+	storeRepo     repository.StoreRepository
+	locker        *redsync.Redsync
+	publisher     MessagePublisher
+	paymentClient PaymentStatusClient
 }
 
 func NewOrderService(
@@ -45,13 +51,15 @@ func NewOrderService(
 	storeRepo repository.StoreRepository,
 	locker *redsync.Redsync,
 	publisher MessagePublisher,
+	paymentClient PaymentStatusClient,
 ) OrderService {
 	return &orderService{
-		orderRepo: orderRepo,
-		cartRepo:  cartRepo,
-		storeRepo: storeRepo,
-		locker:    locker,
-		publisher: publisher,
+		orderRepo:     orderRepo,
+		cartRepo:      cartRepo,
+		storeRepo:     storeRepo,
+		locker:        locker,
+		publisher:     publisher,
+		paymentClient: paymentClient,
 	}
 }
 
@@ -187,6 +195,30 @@ func (s *orderService) GetOrderByID(ctx context.Context, userID uuid.UUID, id uu
 
 	resp := order.ToResponse()
 	return &resp, nil
+}
+
+func (s *orderService) GetOrderPayment(ctx context.Context, userID uuid.UUID, id uuid.UUID) (*dto.PaymentStatusResponse, error) {
+	order, err := s.orderRepo.FindByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, &Error{Code: constant.ErrCodeNotFound, Message: constant.MsgOrderNotFound}
+	}
+	if err != nil {
+		logger.Error(ctx, constant.LogOrderLoadFailed, err)
+		return nil, &Error{Code: constant.ErrCodeInternal, Message: constant.MsgInternalServerError}
+	}
+
+	// Someone else's order also answers 404, so nobody can find out which order IDs exist.
+	if order.UserID != userID {
+		return nil, &Error{Code: constant.ErrCodeNotFound, Message: constant.MsgOrderNotFound}
+	}
+
+	payment, err := s.paymentClient.GetPaymentStatus(ctx, id.String())
+	if err != nil {
+		logger.Error(ctx, constant.LogPaymentUnavailable, err)
+		return nil, &Error{Code: constant.ErrCodeServiceUnavailable, Message: constant.MsgPaymentUnavailable}
+	}
+
+	return payment, nil
 }
 
 func (s *orderService) CancelOrder(ctx context.Context, userID uuid.UUID, id uuid.UUID) error {

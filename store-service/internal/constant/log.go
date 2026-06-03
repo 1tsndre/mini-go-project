@@ -9,6 +9,8 @@ const (
 	LogRedisConnected       = "connected to redis"
 	LogNSQProducerFailed    = "failed to create NSQ producer"
 	LogNSQConsumerFailed    = "failed to start NSQ consumer"
+	LogPaymentClientFailed  = "failed to create payment gRPC client"
+	LogPaymentClientReady   = "payment gRPC client ready"
 	LogServerStarting       = "server starting"
 	LogServerFailed         = "server failed"
 	LogServerShuttingDown   = "shutting down server..."
@@ -72,6 +74,7 @@ const (
 	LogOrderCancelled     = "order cancelled"
 	LogOrderUpdateFailed  = "failed to update order status"
 	LogOrderStatusUpdated = "order status updated"
+	LogPaymentUnavailable = "payment service unavailable"
 
 	LogOrdersCreateFailed      = "failed to create orders"
 	LogOrdersPublishFailed     = "failed to publish order.created, cancelling the orders"

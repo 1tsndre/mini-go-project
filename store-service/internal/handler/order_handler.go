@@ -181,3 +181,24 @@ func (h *OrderHandler) GetSellerOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	response.Success(w, http.StatusOK, orders, meta)
 }
+
+func (h *OrderHandler) GetOrderPayment(w http.ResponseWriter, r *http.Request) {
+	userID, err := uuid.Parse(middleware.GetUserID(r.Context()))
+	if err != nil {
+		response.Failure(w, http.StatusUnauthorized, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeUnauthorized, Message: constant.MsgInvalidUser})
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		response.Failure(w, http.StatusBadRequest, middleware.BuildMeta(r), response.Error{Code: constant.ErrCodeValidation, Message: fmt.Sprintf(constant.MsgInvalidID, "order")})
+		return
+	}
+
+	paymentStatus, err := h.service.GetOrderPayment(r.Context(), userID, id)
+	if err != nil {
+		serviceFailure(w, r, err)
+		return
+	}
+	response.Success(w, http.StatusOK, paymentStatus, middleware.BuildMeta(r))
+}

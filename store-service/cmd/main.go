@@ -14,6 +14,7 @@ import (
 	"github.com/1tsndre/mini-go-project/pkg/upload"
 	"github.com/1tsndre/mini-go-project/store-service/internal/config"
 	"github.com/1tsndre/mini-go-project/store-service/internal/constant"
+	paymentclient "github.com/1tsndre/mini-go-project/store-service/internal/grpc/payment"
 	"github.com/1tsndre/mini-go-project/store-service/internal/handler"
 	"github.com/1tsndre/mini-go-project/store-service/internal/nsq"
 	"github.com/1tsndre/mini-go-project/store-service/internal/repository"
@@ -65,6 +66,14 @@ func main() {
 		logger.Fatal(ctx, constant.LogNSQProducerFailed, err)
 	}
 
+	paymentClient, err := paymentclient.NewClient(cfg.Payment.GRPCAddr)
+	if err != nil {
+		logger.Fatal(ctx, constant.LogPaymentClientFailed, err)
+	}
+	logger.Info(ctx, constant.LogPaymentClientReady, logger.Fields{
+		"addr": cfg.Payment.GRPCAddr,
+	})
+
 	cache := rediscache.NewRedisCache(redisClient)
 
 	userRepo := repository.NewUserRepository(db)
@@ -83,7 +92,7 @@ func main() {
 	categoryService := service.NewCategoryService(categoryRepo)
 	productService := service.NewProductService(productRepo, storeRepo)
 	cartService := service.NewCartService(cartRepo, productRepo, locker)
-	orderService := service.NewOrderService(orderRepo, cartRepo, storeRepo, locker, nsqProducer)
+	orderService := service.NewOrderService(orderRepo, cartRepo, storeRepo, locker, nsqProducer, paymentClient)
 	reviewService := service.NewReviewService(reviewRepo)
 
 	uploader := upload.NewUploader(cfg.Upload.Dir, cfg.Upload.MaxSize)
@@ -139,6 +148,7 @@ func main() {
 
 	paymentConsumer.Stop()
 	nsqProducer.Stop()
+	paymentClient.Close()
 	redisClient.Close()
 	db.Close()
 

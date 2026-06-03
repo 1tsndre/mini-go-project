@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/1tsndre/mini-go-project/store-service/internal/constant"
+	"github.com/1tsndre/mini-go-project/store-service/internal/dto"
 	"github.com/1tsndre/mini-go-project/store-service/internal/mocks"
 	"github.com/1tsndre/mini-go-project/store-service/internal/model"
 	"github.com/1tsndre/mini-go-project/store-service/internal/repository"
@@ -29,6 +30,15 @@ func (f *fakePublisher) MultiPublish(topic string, bodies [][]byte) error {
 		f.messages = append(f.messages, topic+" "+string(body))
 	}
 	return nil
+}
+
+type fakePaymentClient struct {
+	status *dto.PaymentStatusResponse
+	err    error
+}
+
+func (f *fakePaymentClient) GetPaymentStatus(_ context.Context, _ string) (*dto.PaymentStatusResponse, error) {
+	return f.status, f.err
 }
 
 func TestOrderService_Checkout(t *testing.T) {
@@ -132,7 +142,7 @@ func TestOrderService_Checkout(t *testing.T) {
 			tt.mockSetup(orderRepo, cartRepo)
 
 			publisher := &fakePublisher{err: tt.publishErr}
-			svc := NewOrderService(orderRepo, cartRepo, storeRepo, newTestLocker(t), publisher)
+			svc := NewOrderService(orderRepo, cartRepo, storeRepo, newTestLocker(t), publisher, nil)
 			resp, err := svc.Checkout(context.Background(), userID, "Jl. Test No. 1, Jakarta")
 
 			if tt.errContains != "" {
@@ -213,7 +223,7 @@ func TestOrderService_Checkout_CancelsUnpublishedOrdersAfterTimeout(t *testing.T
 			return nil
 		})
 
-	svc := NewOrderService(orderRepo, cartRepo, mocks.NewMockStoreRepository(ctrl), newTestLocker(t), &fakePublisher{err: errors.New("nsqd down")})
+	svc := NewOrderService(orderRepo, cartRepo, mocks.NewMockStoreRepository(ctrl), newTestLocker(t), &fakePublisher{err: errors.New("nsqd down")}, nil)
 	_, err := svc.Checkout(ctx, userID, "Jl. Test 1")
 
 	assert.ErrorContains(t, err, constant.MsgCheckoutFailed)
@@ -264,7 +274,7 @@ func TestOrderService_GetOrders(t *testing.T) {
 			storeRepo := mocks.NewMockStoreRepository(ctrl)
 			tt.mockSetup(orderRepo, storeRepo)
 
-			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil)
+			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil, nil)
 			orders, total, err := svc.GetOrders(context.Background(), userID, tt.page, tt.perPage)
 
 			if tt.wantErr {
@@ -335,7 +345,7 @@ func TestOrderService_GetOrderByID(t *testing.T) {
 			storeRepo := mocks.NewMockStoreRepository(ctrl)
 			tt.mockSetup(orderRepo, storeRepo)
 
-			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil)
+			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil, nil)
 			resp, err := svc.GetOrderByID(context.Background(), tt.callerID, orderID)
 
 			if tt.wantErr {
@@ -347,6 +357,56 @@ func TestOrderService_GetOrderByID(t *testing.T) {
 			assert.NoError(t, err)
 			assert.NotNil(t, resp)
 			assert.Equal(t, orderID, resp.ID)
+		})
+	}
+}
+
+func TestOrderService_GetOrderPayment(t *testing.T) {
+	var (
+		ownerID = uuid.New()
+		orderID = uuid.New()
+		order   = &model.Order{ID: orderID, UserID: ownerID}
+		paid    = &dto.PaymentStatusResponse{OrderID: orderID.String(), Status: "success"}
+	)
+
+	tests := []struct {
+		name          string
+		callerID      uuid.UUID
+		findErr       error
+		paymentClient *fakePaymentClient
+		wantCode      string
+	}{
+		{name: "success", callerID: ownerID, paymentClient: &fakePaymentClient{status: paid}},
+		{name: "order not found", callerID: ownerID, findErr: repository.ErrNotFound, wantCode: constant.ErrCodeNotFound},
+		{name: "different user gets not found", callerID: uuid.New(), wantCode: constant.ErrCodeNotFound},
+		{name: "payment-service unreachable", callerID: ownerID, paymentClient: &fakePaymentClient{err: errors.New("connection refused")}, wantCode: constant.ErrCodeServiceUnavailable},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				ctrl      = gomock.NewController(t)
+				orderRepo = mocks.NewMockOrderRepository(ctrl)
+			)
+
+			if tt.findErr != nil {
+				orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(nil, tt.findErr)
+			} else {
+				orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(order, nil)
+			}
+
+			svc := NewOrderService(orderRepo, nil, nil, nil, nil, tt.paymentClient)
+			resp, err := svc.GetOrderPayment(context.Background(), tt.callerID, orderID)
+
+			if tt.wantCode != "" {
+				var svcErr *Error
+				assert.ErrorAs(t, err, &svcErr)
+				assert.Equal(t, tt.wantCode, svcErr.Code)
+				assert.Nil(t, resp)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, paid, resp)
 		})
 	}
 }
@@ -437,7 +497,7 @@ func TestOrderService_CancelOrder(t *testing.T) {
 			storeRepo := mocks.NewMockStoreRepository(ctrl)
 			tt.mockSetup(orderRepo, storeRepo)
 
-			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil)
+			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil, nil)
 			err := svc.CancelOrder(context.Background(), tt.callerID, orderID)
 
 			if tt.wantErr {
@@ -591,7 +651,7 @@ func TestOrderService_UpdateOrderStatus(t *testing.T) {
 			storeRepo := mocks.NewMockStoreRepository(ctrl)
 			tt.mockSetup(orderRepo, storeRepo)
 
-			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil)
+			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil, nil)
 			err := svc.UpdateOrderStatus(context.Background(), tt.sellerID, orderID, tt.newStatus)
 
 			if tt.wantErr {
@@ -668,7 +728,7 @@ func TestOrderService_GetSellerOrders(t *testing.T) {
 			storeRepo := mocks.NewMockStoreRepository(ctrl)
 			tt.mockSetup(orderRepo, storeRepo)
 
-			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil)
+			svc := NewOrderService(orderRepo, nil, storeRepo, nil, nil, nil)
 			orders, _, err := svc.GetSellerOrders(context.Background(), userID, tt.page, tt.perPage)
 
 			if tt.wantErr {
@@ -747,7 +807,7 @@ func TestOrderService_ProcessPaymentResult(t *testing.T) {
 			orderRepo := mocks.NewMockOrderRepository(ctrl)
 			tt.mockSetup(orderRepo)
 
-			svc := NewOrderService(orderRepo, mocks.NewMockCartRepository(ctrl), mocks.NewMockStoreRepository(ctrl), nil, nil)
+			svc := NewOrderService(orderRepo, mocks.NewMockCartRepository(ctrl), mocks.NewMockStoreRepository(ctrl), nil, nil, nil)
 			err := svc.ProcessPaymentResult(context.Background(), orderID, tt.success)
 
 			if tt.wantErr {
