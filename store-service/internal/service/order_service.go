@@ -34,6 +34,7 @@ type OrderService interface {
 	UpdateOrderStatus(ctx context.Context, sellerID uuid.UUID, id uuid.UUID, status string) error
 	GetSellerOrders(ctx context.Context, sellerID uuid.UUID, page, perPage int) ([]dto.OrderResponse, int64, error)
 	ProcessPaymentResult(ctx context.Context, orderID uuid.UUID, success bool) error
+	RepublishPending(ctx context.Context) (int, error)
 }
 
 type orderService struct {
@@ -161,6 +162,23 @@ func (s *orderService) cancelUnpublished(ctx context.Context, userID uuid.UUID, 
 	if err := s.cartRepo.Save(ctx, cart); err != nil {
 		logger.Error(ctx, constant.LogCartGiveBackFailed, err)
 	}
+}
+
+func (s *orderService) RepublishPending(ctx context.Context) (int, error) {
+	orders, err := s.orderRepo.FindPending(ctx)
+	if err != nil || len(orders) == 0 {
+		return 0, err
+	}
+
+	messages := make([][]byte, 0, len(orders))
+	for _, order := range orders {
+		messages = append(messages, order.CreatedMessage())
+	}
+
+	if err := s.publisher.MultiPublish(constant.TopicOrderCreated, messages); err != nil {
+		return 0, err
+	}
+	return len(orders), nil
 }
 
 func (s *orderService) GetOrders(ctx context.Context, userID uuid.UUID, page, perPage int) ([]dto.OrderResponse, int64, error) {

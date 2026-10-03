@@ -112,6 +112,13 @@ func main() {
 		logger.Fatal(ctx, constant.LogNSQConsumerFailed, err)
 	}
 
+	// Pending orders may have missed NSQ while it or this service was down, so send them again.
+	if count, err := orderService.RepublishPending(ctx); err != nil {
+		logger.Error(ctx, constant.LogRepublishFailed, err)
+	} else if count > 0 {
+		logger.Info(ctx, constant.LogRepublished, logger.Fields{"count": count})
+	}
+
 	maxBodyBytes := cfg.Upload.MaxSize + constant.MultipartOverhead
 	httpHandler := router.NewRouter(handlers, jwtManager, redisClient, cfg.Upload.Dir, maxBodyBytes, cfg.App.RequestTimeout, cfg.Rate)
 

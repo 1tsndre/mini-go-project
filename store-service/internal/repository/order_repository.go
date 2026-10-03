@@ -25,6 +25,7 @@ type OrderRepository interface {
 	FindByID(ctx context.Context, id uuid.UUID) (*model.Order, error)
 	FindByUserID(ctx context.Context, userID uuid.UUID, page, perPage int) ([]model.Order, int64, error)
 	FindByStoreID(ctx context.Context, storeID uuid.UUID, page, perPage int) ([]model.Order, int64, error)
+	FindPending(ctx context.Context) ([]*model.Order, error)
 	// The methods below report false if the order was not in the expected status.
 	UpdateStatusIfCurrent(ctx context.Context, id uuid.UUID, fromStatus, toStatus string) (bool, error)
 	// CancelAndRestock refunds a successful payment and gives any other payment unpaidStatus.
@@ -274,6 +275,16 @@ func (r *orderRepository) FindByStoreID(ctx context.Context, storeID uuid.UUID, 
 	}
 
 	return orders, total, nil
+}
+
+func (r *orderRepository) FindPending(ctx context.Context) ([]*model.Order, error) {
+	var orders []*model.Order
+
+	err := r.db.SelectContext(ctx, &orders,
+		"SELECT "+orderColumns+" FROM orders WHERE status = $1 ORDER BY created_at",
+		constant.OrderStatusPending,
+	)
+	return orders, translateDatabaseError(err)
 }
 
 func (r *orderRepository) UpdateStatusIfCurrent(ctx context.Context, id uuid.UUID, fromStatus, toStatus string) (bool, error) {
