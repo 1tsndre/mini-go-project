@@ -1,0 +1,82 @@
+name: Build and Push Docker Images
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # For the repository integration tests
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mini_go_ecommerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/mini_go_ecommerce?sslmode=disable
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Run unit and integration tests
+        run: go test ./... -v
+
+  e2e-and-push:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: mini-go
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build and start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for store-service
+        run: |
+          for attempt in $(seq 1 60); do
+            curl -sf http://localhost:8080/health && exit 0
+            sleep 2
+          done
+          exit 1
+
+      - name: Run QA tests
+        run: bash qa/qa_test.sh
+
+      - name: Show service logs
+        if: failure()
+        run: docker compose logs
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Pushes the exact images QA just tested
+      - name: Push images
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          for service in store-service payment-service; do
+            image="$DOCKERHUB_USERNAME/mini-go-$service"
+            docker tag "mini-go-$service" "$image:latest"
+            docker tag "mini-go-$service" "$image:$GITHUB_SHA"
+            docker push --all-tags "$image"
+          done
